@@ -47,6 +47,7 @@ cross-platform hosts can link it unconditionally:
 ```
 include/broseat/
   broseat.h       Umbrella header
+  api.h           Bronze JavaScript API registration entry point (broseat_api)
   types.h         Enums, InhibitorInfo, AutostartEntry, LaunchResult, SessionInfo
   events.h        Event variant: SeatActiveChanged, SeatDevicePaused/Resumed,
                   SessionLockedChanged, SessionStateChanged, VtSwitched,
@@ -97,7 +98,7 @@ reported across all build types (no `assert()` reliance):
 | `test_inhibit` | Linux | Queries `systemd-inhibit --list`, creates an inhibitor lock, verifies it appears in the system list, and verifies removal on release |
 | `test_dbus` | Linux | Runs a private `dbus-daemon` session, matches D-Bus signals, and reads properties via `brodbus` |
 | `test_seat` | Linux | Takes the seat when running from a session with seat access (a free VT or running `seatd`); verifies backend refusal reporting otherwise |
-| `broseat_test_api` | Everywhere (with Bronze) | Standalone Bronze JavaScript API bindings with garbage collection stress testing |
+| `broseat_test_api`, `broseat_test_api_gc_stress` | Everywhere (with Bronze) | Standalone Bronze JavaScript API bindings and GC stress/poison pass (`BRONZE_GC_STRESS=1;BRONZE_GC_POISON=1`) |
 
 ### What Skips on CI and Why
 
