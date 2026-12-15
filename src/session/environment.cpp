@@ -2,24 +2,70 @@
 #include "common/utils.h"
 #include "dbus/bus.h"
 
+#include <cerrno>
 #include <cstdlib>
-#include <sstream>
+#include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 
 namespace broseat {
 
 namespace {
 
+bool valid_env_name(const std::string& name) {
+    if (name.empty()) return false;
+    unsigned char c0 = static_cast<unsigned char>(name[0]);
+    if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
+    for (unsigned char c : name) {
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool fallback_import_environment(const std::vector<std::string>& var_names, std::string* error) {
     if (var_names.empty()) return true;
 
-    std::ostringstream cmd;
-    cmd << "systemctl --user import-environment";
+    std::vector<std::string> args = {"systemctl", "--user", "import-environment", "--"};
     for (const auto& name : var_names) {
-        cmd << " " << name;
+        if (!valid_env_name(name)) {
+            if (error) *error = "invalid environment variable name: " + name;
+            return false;
+        }
+        args.push_back(name);
     }
 
-    int ret = std::system(cmd.str().c_str());
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        if (error) *error = "fork failed for systemctl import-environment";
+        return false;
+    }
+    if (pid == 0) {
+        int devnull = ::open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDIN_FILENO);
+            ::dup2(devnull, STDOUT_FILENO);
+            ::dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) ::close(devnull);
+        }
+        ::execvp(argv[0], argv.data());
+        ::_exit(127);
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            if (error) *error = "waitpid failed for systemctl import-environment";
+            return false;
+        }
+    }
+    int ret = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     if (ret != 0) {
         if (error) *error = "systemctl --user import-environment failed with code " + std::to_string(ret);
         return false;

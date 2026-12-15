@@ -5,6 +5,9 @@
 #include "broseat/types.h"
 
 #include <algorithm>
+#include "embed/embed_access.h"
+#include <cmath>
+#include <limits>
 #include <mutex>
 #include <vector>
 
@@ -189,6 +192,11 @@ void installSessionOnto(Value seatVal) {
 
     // bro.seat.lock() -> boolean
     seat.def("lock", 0, [](Value, std::span<const Value>) -> Value {
+        if (ev::accessGateActive()) {
+            if (auto r = ev::checkAccess(ev::AccessKind::DesktopWrite, "bro.seat.lock"); !r.empty()) {
+                return ev::throwAccessError(r, "EACCES");
+            }
+        }
         auto mgr = activeSessionManager();
         bool ok = mgr ? mgr->lock_session() : false;
         return ev::fromBool(ok);
@@ -196,6 +204,11 @@ void installSessionOnto(Value seatVal) {
 
     // bro.seat.unlock() -> boolean
     seat.def("unlock", 0, [](Value, std::span<const Value>) -> Value {
+        if (ev::accessGateActive()) {
+            if (auto r = ev::checkAccess(ev::AccessKind::DesktopWrite, "bro.seat.unlock"); !r.empty()) {
+                return ev::throwAccessError(r, "EACCES");
+            }
+        }
         auto mgr = activeSessionManager();
         bool ok = mgr ? mgr->unlock_session() : false;
         return ev::fromBool(ok);
@@ -203,11 +216,17 @@ void installSessionOnto(Value seatVal) {
 
     // bro.seat.switchVt(vtNumber) -> boolean
     seat.def("switchVt", 1, [](Value, std::span<const Value> args) -> Value {
+        if (ev::accessGateActive()) {
+            if (auto r = ev::checkAccess(ev::AccessKind::DesktopWrite, "bro.seat.switchVt"); !r.empty()) {
+                return ev::throwAccessError(r, "EACCES");
+            }
+        }
         if (args.empty()) return ev::fromBool(false);
         ev::Persistent arg0(args[0]);
         if (!ev::isNumber(arg0.get())) return ev::fromBool(false);
-        int vt = static_cast<int>(ev::toDouble(arg0.get()));
-        if (vt <= 0) return ev::fromBool(false);
+        double vtd = ev::toDouble(arg0.get());
+        if (!std::isfinite(vtd) || vtd < 1.0 || vtd > 63.0) return ev::fromBool(false);
+        int vt = static_cast<int>(vtd);
 
         auto mgr = activeSessionManager();
         bool ok = mgr ? mgr->switch_vt(static_cast<uint32_t>(vt)) : false;
@@ -216,42 +235,46 @@ void installSessionOnto(Value seatVal) {
 
     // bro.seat.on(event, callback)
     seat.def("on", 2, [](Value self, std::span<const Value> args) -> Value {
-        if (args.size() < 2) return self;
+        ev::Persistent selfP(self);
+        if (args.size() < 2) return selfP.get();
         ev::Persistent arg0(args[0]);
         ev::Persistent arg1(args[1]);
-        if (!ev::isString(arg0.get()) || !ev::isFunction(arg1.get())) return self;
+        if (!ev::isString(arg0.get()) || !ev::isFunction(arg1.get())) return selfP.get();
         addSeatEventListener(ev::toUtf8(arg0.get()), arg1.get());
-        return self;
+        return selfP.get();
     });
 
     // bro.seat.off(event, callback)
     seat.def("off", 2, [](Value self, std::span<const Value> args) -> Value {
-        if (args.size() < 2) return self;
+        ev::Persistent selfP(self);
+        if (args.size() < 2) return selfP.get();
         ev::Persistent arg0(args[0]);
         ev::Persistent arg1(args[1]);
-        if (!ev::isString(arg0.get()) || !ev::isFunction(arg1.get())) return self;
+        if (!ev::isString(arg0.get()) || !ev::isFunction(arg1.get())) return selfP.get();
         removeSeatEventListener(ev::toUtf8(arg0.get()), arg1.get());
-        return self;
+        return selfP.get();
     });
 
     // bro.seat.addEventListener(event, callback)
     seat.def("addEventListener", 2, [](Value self, std::span<const Value> args) -> Value {
-        if (args.size() < 2) return self;
+        ev::Persistent selfP(self);
+        if (args.size() < 2) return selfP.get();
         ev::Persistent arg0(args[0]);
         ev::Persistent arg1(args[1]);
-        if (!ev::isString(arg0.get()) || !ev::isFunction(arg1.get())) return self;
+        if (!ev::isString(arg0.get()) || !ev::isFunction(arg1.get())) return selfP.get();
         addSeatEventListener(ev::toUtf8(arg0.get()), arg1.get());
-        return self;
+        return selfP.get();
     });
 
     // bro.seat.removeEventListener(event, callback)
     seat.def("removeEventListener", 2, [](Value self, std::span<const Value> args) -> Value {
-        if (args.size() < 2) return self;
+        ev::Persistent selfP(self);
+        if (args.size() < 2) return selfP.get();
         ev::Persistent arg0(args[0]);
         ev::Persistent arg1(args[1]);
-        if (!ev::isString(arg0.get()) || !ev::isFunction(arg1.get())) return self;
+        if (!ev::isString(arg0.get()) || !ev::isFunction(arg1.get())) return selfP.get();
         removeSeatEventListener(ev::toUtf8(arg0.get()), arg1.get());
-        return self;
+        return selfP.get();
     });
 }
 

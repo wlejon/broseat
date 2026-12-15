@@ -4,6 +4,9 @@
 #include "broseat/inhibit.h"
 #include "broseat/types.h"
 
+#include "embed/embed_access.h"
+#include <cmath>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -79,6 +82,11 @@ void installInhibitOnto(Value seatVal) {
 
     // bro.seat.inhibit(type, reason) -> number
     seat.def("inhibit", 2, [](Value, std::span<const Value> args) -> Value {
+        if (ev::accessGateActive()) {
+            if (auto r = ev::checkAccess(ev::AccessKind::DesktopWrite, "bro.seat.inhibit"); !r.empty()) {
+                return ev::throwAccessError(r, "EACCES");
+            }
+        }
         if (args.empty()) return ev::fromDouble(0.0);
 
         ev::Persistent arg0(args[0]);
@@ -88,6 +96,10 @@ void installInhibitOnto(Value seatVal) {
         std::string reason = ev::isString(arg1.get()) ? ev::toUtf8(arg1.get()) : "broseat";
 
         if (type.empty()) return ev::fromDouble(0.0);
+        {
+            std::lock_guard lock(g_inhibit_mu);
+            if (g_active_inhibitors.size() >= 64) return ev::fromDouble(0.0);
+        }
 
         auto mgr = activeInhibitManager();
         if (!mgr) return ev::fromDouble(0.0);
@@ -116,7 +128,11 @@ void installInhibitOnto(Value seatVal) {
 
         ev::Persistent arg0(args[0]);
         if (!ev::isNumber(arg0.get())) return ev::fromBool(false);
-        uint32_t id = static_cast<uint32_t>(ev::toDouble(arg0.get()));
+        double idd = ev::toDouble(arg0.get());
+        if (!std::isfinite(idd) || idd < 0.0 || idd > static_cast<double>(std::numeric_limits<uint32_t>::max())) {
+            return ev::fromBool(false);
+        }
+        uint32_t id = static_cast<uint32_t>(idd);
 
         std::lock_guard lock(g_inhibit_mu);
         auto it = g_active_inhibitors.find(id);

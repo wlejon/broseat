@@ -4,6 +4,7 @@
 #include "broseat/autostart.h"
 #include "broseat/types.h"
 
+#include "embed/embed_access.h"
 #include <vector>
 
 namespace broseat::api {
@@ -13,6 +14,11 @@ void installAutostartOnto(Value seatVal) {
 
     // bro.seat.listAutostart() -> Array<{ id: string, name: string, exec: string, enabled: boolean }>
     seat.def("listAutostart", 0, [](Value, std::span<const Value>) -> Value {
+        if (ev::accessGateActive()) {
+            if (auto r = ev::checkAccess(ev::AccessKind::DesktopRead, "list autostart entries"); !r.empty()) {
+                return ev::throwAccessError(r, "EACCES");
+            }
+        }
         auto paths = activeAutostartSearchPaths();
         auto filter = activeAutostartFilter();
 
@@ -42,6 +48,14 @@ void installAutostartOnto(Value seatVal) {
     // bro.seat.runAutostart() -> Promise<Array<{ id: string, pid: number, success: boolean }>>
     seat.def("runAutostart", 0, [](Value, std::span<const Value> args) -> Value {
         ev::Persistent promiseP(ev::createPromise());
+
+        if (ev::accessGateActive()) {
+            if (auto r = ev::checkAccess(ev::AccessKind::Spawn, "bro.seat.runAutostart"); !r.empty()) {
+                ev::Persistent err(ev::newAccessError(r, "EACCES"));
+                ev::rejectPromise(promiseP.get(), err.get());
+                return promiseP.get();
+            }
+        }
 
         std::vector<ev::Persistent> pinnedArgs;
         pinnedArgs.reserve(args.size());

@@ -1,18 +1,63 @@
 #include "broseat/session.h"
 #include "dbus/bus.h"
 
+#include <cerrno>
 #include <cstdlib>
+#include <fcntl.h>
 #include <string>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
 
 namespace broseat {
 
 namespace {
+
+bool valid_unit_name(const std::string& name) {
+    if (name.empty() || name.size() > 256 || name.front() == '-') return false;
+    for (unsigned char c : name) {
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '.' || c == '_' || c == '-' || c == ':' || c == '@' || c == '\\';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+int run_systemctl_quiet(std::vector<std::string> args) {
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+
+    pid_t pid = ::fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int devnull = ::open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDIN_FILENO);
+            ::dup2(devnull, STDOUT_FILENO);
+            ::dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) ::close(devnull);
+        }
+        ::execvp(argv[0], argv.data());
+        ::_exit(127);
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
 
 bool call_unit_mode_method(
     const std::string& member,
     const std::string& unit_name,
     const std::string& mode,
     std::string* error) {
+    if (!valid_unit_name(unit_name)) {
+        if (error) *error = "invalid systemd unit name";
+        return false;
+    }
     std::string dbus_err;
     auto user_bus = dbus::Bus::open_user(&dbus_err);
     if (user_bus) {
@@ -38,13 +83,12 @@ bool call_unit_mode_method(
         }
     }
 
-    // Fallback to systemctl --user
+    // Fallback to systemctl --user (no shell)
     std::string action = "start";
     if (member == "StopUnit") action = "stop";
     else if (member == "RestartUnit") action = "restart";
 
-    std::string cmd = "systemctl --user " + action + " " + unit_name + " >/dev/null 2>&1";
-    int ret = std::system(cmd.c_str());
+    int ret = run_systemctl_quiet({"systemctl", "--user", action, "--", unit_name});
     if (ret == 0) return true;
 
     if (error) {
@@ -68,6 +112,10 @@ bool restart_unit(const std::string& unit_name, const std::string& mode, std::st
 }
 
 bool reset_failed_unit(const std::string& unit_name, std::string* error) {
+    if (!valid_unit_name(unit_name)) {
+        if (error) *error = "invalid systemd unit name";
+        return false;
+    }
     std::string dbus_err;
     auto user_bus = dbus::Bus::open_user(&dbus_err);
     if (user_bus) {
@@ -93,8 +141,7 @@ bool reset_failed_unit(const std::string& unit_name, std::string* error) {
         }
     }
 
-    std::string cmd = "systemctl --user reset-failed " + unit_name + " >/dev/null 2>&1";
-    int ret = std::system(cmd.c_str());
+    int ret = run_systemctl_quiet({"systemctl", "--user", "reset-failed", "--", unit_name});
     if (ret == 0) return true;
 
     if (error) {
@@ -104,6 +151,7 @@ bool reset_failed_unit(const std::string& unit_name, std::string* error) {
 }
 
 bool is_unit_active(const std::string& unit_name, [[maybe_unused]] std::string* error) {
+    if (!valid_unit_name(unit_name)) return false;
     std::string dbus_err;
     auto user_bus = dbus::Bus::open_user(&dbus_err);
     if (user_bus) {
@@ -140,8 +188,7 @@ bool is_unit_active(const std::string& unit_name, [[maybe_unused]] std::string* 
         }
     }
 
-    std::string cmd = "systemctl --user is-active " + unit_name + " >/dev/null 2>&1";
-    return std::system(cmd.c_str()) == 0;
+    return run_systemctl_quiet({"systemctl", "--user", "is-active", "--", unit_name}) == 0;
 }
 
 }  // namespace broseat

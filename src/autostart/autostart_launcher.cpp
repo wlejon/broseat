@@ -31,6 +31,17 @@ LaunchResult launch_fork_exec(const AutostartEntry& entry, const std::vector<std
         return make_error_result("Empty argument list");
     }
 
+    // Build argv pointers before fork() to avoid async-signal-unsafe heap allocation in the child.
+    std::vector<char*> c_argv;
+    c_argv.reserve(argv.size() + 1);
+    for (const auto& arg : argv) {
+        c_argv.push_back(const_cast<char*>(arg.c_str()));
+    }
+    c_argv.push_back(nullptr);
+    const char* work_dir = entry.working_dir.empty() ? nullptr : entry.working_dir.c_str();
+    const long max_fd = sysconf(_SC_OPEN_MAX);
+    const int fd_limit = (max_fd > 3 && max_fd < 4096) ? static_cast<int>(max_fd) : 1024;
+
     pid_t pid = fork();
     if (pid < 0) {
         return make_error_result(strerror(errno));
@@ -46,7 +57,7 @@ LaunchResult launch_fork_exec(const AutostartEntry& entry, const std::vector<std
         sigprocmask(SIG_SETMASK, &mask, nullptr);
 
         // Reset signals to default
-        for (int sig = 1; sig < 32; ++sig) {
+        for (int sig = 1; sig < NSIG; ++sig) {
             if (sig != SIGKILL && sig != SIGSTOP) {
                 signal(sig, SIG_DFL);
             }
@@ -55,21 +66,21 @@ LaunchResult launch_fork_exec(const AutostartEntry& entry, const std::vector<std
         // Redirect stdin to /dev/null
         int null_in = open("/dev/null", O_RDONLY);
         if (null_in >= 0) {
-            dup2(null_in, STDIN_FILENO);
-            close(null_in);
+            if (null_in != STDIN_FILENO) {
+                dup2(null_in, STDIN_FILENO);
+                close(null_in);
+            }
+        }
+
+        // Close inherited descriptors >= 3 so seat/DRM/D-Bus FDs never leak into autostarted apps.
+        for (int fd = 3; fd < fd_limit; ++fd) {
+            close(fd);
         }
 
         // Change working directory if specified
-        if (!entry.working_dir.empty()) {
-            [[maybe_unused]] int r = chdir(entry.working_dir.c_str());
+        if (work_dir) {
+            [[maybe_unused]] int r = chdir(work_dir);
         }
-
-        std::vector<char*> c_argv;
-        c_argv.reserve(argv.size() + 1);
-        for (const auto& arg : argv) {
-            c_argv.push_back(const_cast<char*>(arg.c_str()));
-        }
-        c_argv.push_back(nullptr);
 
         execvp(c_argv[0], c_argv.data());
         _exit(127);
@@ -98,6 +109,7 @@ LaunchResult launch_systemd_run(const AutostartEntry& entry, const std::vector<s
     if (!entry.name.empty()) {
         run_argv.push_back("--description=" + entry.name);
     }
+    run_argv.push_back("--");
     for (const auto& arg : argv) {
         run_argv.push_back(arg);
     }

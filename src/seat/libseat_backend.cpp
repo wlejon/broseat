@@ -50,8 +50,9 @@ void LibseatBackend::on_disable_seat(struct libseat* seat, void* userdata) {
     auto* self = static_cast<LibseatBackend*>(userdata);
     if (self) {
         self->is_active_ = false;
-        self->notify_event(SeatActiveChanged{false});
+        // Acknowledge to libseat before invoking user callback (which may destroy this backend).
         libseat_disable_seat(seat);
+        self->notify_event(SeatActiveChanged{false});
     }
 }
 
@@ -81,9 +82,12 @@ bool LibseatBackend::close_device(int device_id) {
 }
 
 int LibseatBackend::switch_vt(int vt_number) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!seat_ || vt_number <= 0) return -1;
-    int r = libseat_switch_session(seat_, vt_number);
+    int r = -1;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!seat_ || vt_number <= 0) return -1;
+        r = libseat_switch_session(seat_, vt_number);
+    }
     if (r == 0) {
         notify_event(VtSwitched{vt_number});
     }

@@ -21,6 +21,7 @@ LogindBackend::LogindBackend(
       seat_name_(std::move(seat_name)) {}
 
 LogindBackend::~LogindBackend() {
+    match_slots_.clear();
     release_control();
 }
 
@@ -239,24 +240,32 @@ void LogindBackend::setup_matches() {
 }
 
 void LogindBackend::on_pause_device(uint32_t major, uint32_t minor, const std::string& type) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    DeviceKey key{major, minor};
-    auto it = id_by_key_.find(key);
-    if (it != id_by_key_.end()) {
-        int dev_id = it->second;
+    int dev_id = -1;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        DeviceKey key{major, minor};
+        auto it = id_by_key_.find(key);
+        if (it != id_by_key_.end()) dev_id = it->second;
+    }
+    if (dev_id >= 0) {
         bool force = (type == "force" || type == "gone");
         notify_event(SeatDevicePaused{dev_id, force});
     }
 }
 
 void LogindBackend::on_resume_device(uint32_t major, uint32_t minor, int fd) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    DeviceKey key{major, minor};
-    auto it = id_by_key_.find(key);
-    if (it != id_by_key_.end()) {
-        int owned_fd = (fd >= 0) ? fcntl(fd, F_DUPFD_CLOEXEC, 0) : -1;
-        if (owned_fd < 0) return;
-        int dev_id = it->second;
+    int dev_id = -1;
+    int owned_fd = -1;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        DeviceKey key{major, minor};
+        auto it = id_by_key_.find(key);
+        if (it != id_by_key_.end()) {
+            owned_fd = (fd >= 0) ? fcntl(fd, F_DUPFD_CLOEXEC, 0) : -1;
+            if (owned_fd >= 0) dev_id = it->second;
+        }
+    }
+    if (dev_id >= 0 && owned_fd >= 0) {
         notify_event(SeatDeviceResumed{dev_id, owned_fd});
     }
 }

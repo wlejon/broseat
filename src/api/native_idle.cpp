@@ -14,6 +14,7 @@
 #include "broseat/inhibit.h"
 
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <string>
 
@@ -53,9 +54,8 @@ struct IdleTimer {
 
 IdleTimer g_idle;
 
-void dispatchIdleEvents() {
-    if (!g_idle.agg) return;
-    for (const auto& evVariant : g_idle.agg->event_queue().drain()) {
+void dispatchIdleEventsFrom(IdleAggregator& agg) {
+    for (const auto& evVariant : agg.event_queue().drain()) {
         if (const auto* e = std::get_if<IdleStateChanged>(&evVariant)) {
             ObjectBuilder b;
             b.set("type", "idle");
@@ -64,6 +64,11 @@ void dispatchIdleEvents() {
             dispatchSeatEvent("idle", b.build());
         }
     }
+}
+
+void dispatchIdleEvents() {
+    if (!g_idle.agg) return;
+    dispatchIdleEventsFrom(*g_idle.agg);
 }
 
 bool localIdleInhibited() {
@@ -141,17 +146,18 @@ void installIdleOnto(Value seatVal) {
             ev::Persistent arg0(args[0]);
             if (ev::isNumber(arg0.get())) ms = ev::toDouble(arg0.get());
         }
-        if (!(ms > 0.0)) {
-            // Turning the timer off while idle says so, so a listener that
-            // blanked the screen is told to bring it back.
-            if (g_idle.agg && g_idle.agg->is_idle()) {
-                g_idle.agg->report_activity(at(g_idle.nowMs));
-                dispatchIdleEvents();
-            }
-            g_idle.agg.reset();
+        if (!std::isfinite(ms) || !(ms > 0.0)) {
+            // Detach before dispatching events so a reentrant setIdleTimeout(ms > 0) is preserved.
+            auto oldAgg = std::move(g_idle.agg);
             g_idle.timeoutMs = 0.0;
+            if (oldAgg && oldAgg->is_idle()) {
+                oldAgg->report_activity(at(g_idle.nowMs));
+                dispatchIdleEventsFrom(*oldAgg);
+            }
             return ev::fromDouble(0.0);
         }
+        constexpr double kMaxIdleMs = 86400000.0 * 365.0;  // 1 year cap prevents UB on double->int64 cast
+        if (ms > kMaxIdleMs) ms = kMaxIdleMs;
         const auto timeout = std::chrono::milliseconds(static_cast<long long>(ms));
         if (!g_idle.agg) {
             g_idle.agg = std::make_unique<IdleAggregator>(timeout);
