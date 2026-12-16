@@ -4,10 +4,12 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -40,16 +42,35 @@ LaunchResult launch_fork_exec(const AutostartEntry& entry, const std::vector<std
     c_argv.push_back(nullptr);
     const char* work_dir = entry.working_dir.empty() ? nullptr : entry.working_dir.c_str();
     const long max_fd = sysconf(_SC_OPEN_MAX);
-    const int fd_limit = (max_fd > 3 && max_fd < 4096) ? static_cast<int>(max_fd) : 1024;
+    const int fd_limit = (max_fd > 3 && max_fd <= 65536) ? static_cast<int>(max_fd) : 65536;
 
-    pid_t pid = fork();
-    if (pid < 0) {
+    // Pipe to pass grandchild PID back to parent while double-fork prevents zombies.
+    int pid_pipe[2] = {-1, -1};
+    if (pipe2(pid_pipe, O_CLOEXEC) != 0) {
         return make_error_result(strerror(errno));
     }
 
+    pid_t pid = fork();
+    if (pid < 0) {
+        int err = errno;
+        close(pid_pipe[0]);
+        close(pid_pipe[1]);
+        return make_error_result(strerror(err));
+    }
+
     if (pid == 0) {
-        // Child process
+        close(pid_pipe[0]);
         setsid();
+        pid_t grandchild = fork();
+        if (grandchild < 0) {
+            _exit(127);
+        }
+        if (grandchild > 0) {
+            [[maybe_unused]] ssize_t wr = write(pid_pipe[1], &grandchild, sizeof(grandchild));
+            close(pid_pipe[1]);
+            _exit(0);
+        }
+        close(pid_pipe[1]);
 
         // Reset signal mask
         sigset_t mask;
@@ -73,8 +94,13 @@ LaunchResult launch_fork_exec(const AutostartEntry& entry, const std::vector<std
         }
 
         // Close inherited descriptors >= 3 so seat/DRM/D-Bus FDs never leak into autostarted apps.
-        for (int fd = 3; fd < fd_limit; ++fd) {
-            close(fd);
+#ifdef SYS_close_range
+        if (syscall(SYS_close_range, 3u, ~0u, 0u) != 0)
+#endif
+        {
+            for (int fd = 3; fd < fd_limit; ++fd) {
+                close(fd);
+            }
         }
 
         // Change working directory if specified
@@ -86,11 +112,18 @@ LaunchResult launch_fork_exec(const AutostartEntry& entry, const std::vector<std
         _exit(127);
     }
 
+    close(pid_pipe[1]);
+    pid_t grandchild_pid = 0;
+    [[maybe_unused]] ssize_t rd = read(pid_pipe[0], &grandchild_pid, sizeof(grandchild_pid));
+    close(pid_pipe[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+
     LaunchResult res;
-    res.success = true;
-    res.pid = static_cast<uint32_t>(pid);
+    res.success = (grandchild_pid > 0);
+    res.pid = grandchild_pid > 0 ? static_cast<uint32_t>(grandchild_pid) : 0;
     res.unit_name = "";
-    res.error = "";
+    res.error = res.success ? "" : "Failed to double-fork autostart child";
     return res;
 }
 

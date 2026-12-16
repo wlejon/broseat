@@ -271,10 +271,16 @@ void LogindBackend::on_resume_device(uint32_t major, uint32_t minor, int fd) {
 }
 
 std::unique_ptr<SeatDevice> LogindBackend::open_device(const std::string& path, std::string* error) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!bus_) {
-        if (error) *error = "bus not available";
-        return nullptr;
+    brodbus::Bus* bus = nullptr;
+    std::string session_path;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!bus_) {
+            if (error) *error = "bus not available";
+            return nullptr;
+        }
+        bus = bus_.get();
+        session_path = session_path_;
     }
 
     struct stat st {};
@@ -292,9 +298,9 @@ std::unique_ptr<SeatDevice> LogindBackend::open_device(const std::string& path, 
 
     sd_bus_message* m = nullptr;
     int r = sd_bus_message_new_method_call(
-        bus_->raw(), &m,
+        bus->raw(), &m,
         "org.freedesktop.login1",
-        session_path_.c_str(),
+        session_path.c_str(),
         "org.freedesktop.login1.Session",
         "TakeDevice");
     if (r < 0) {
@@ -305,7 +311,7 @@ std::unique_ptr<SeatDevice> LogindBackend::open_device(const std::string& path, 
 
     sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message* reply = nullptr;
-    r = sd_bus_call(bus_->raw(), m, 0, &err, &reply);
+    r = sd_bus_call(bus->raw(), m, 0, &err, &reply);
     sd_bus_message_unref(m);
     if (r < 0) {
         if (error) *error = err.message ? err.message : strerror(-r);
@@ -330,35 +336,46 @@ std::unique_ptr<SeatDevice> LogindBackend::open_device(const std::string& path, 
         return nullptr;
     }
 
-    int id = next_device_id_++;
+    int id = 0;
     DeviceKey key{maj, min};
     DeviceType type = detect_device_type(path);
-    devices_by_id_[id] = DeviceRecord{id, key, path, type};
-    id_by_key_[key] = id;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        id = next_device_id_++;
+        devices_by_id_[id] = DeviceRecord{id, key, path, type};
+        id_by_key_[key] = id;
+    }
 
     return std::make_unique<SeatDevice>(this, id, owned_fd, path, type);
 }
 
 bool LogindBackend::close_device(int device_id) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = devices_by_id_.find(device_id);
-    if (it == devices_by_id_.end()) return false;
+    DeviceKey key{};
+    brodbus::Bus* bus = nullptr;
+    std::string session_path;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = devices_by_id_.find(device_id);
+        if (it == devices_by_id_.end()) return false;
 
-    DeviceKey key = it->second.key;
-    devices_by_id_.erase(it);
-    id_by_key_.erase(key);
+        key = it->second.key;
+        devices_by_id_.erase(it);
+        id_by_key_.erase(key);
+        bus = bus_.get();
+        session_path = session_path_;
+    }
 
-    if (bus_) {
+    if (bus) {
         sd_bus_message* m = nullptr;
         int r = sd_bus_message_new_method_call(
-            bus_->raw(), &m,
+            bus->raw(), &m,
             "org.freedesktop.login1",
-            session_path_.c_str(),
+            session_path.c_str(),
             "org.freedesktop.login1.Session",
             "ReleaseDevice");
         if (r >= 0) {
             sd_bus_message_append(m, "uu", key.major, key.minor);
-            sd_bus_call(bus_->raw(), m, 0, nullptr, nullptr);
+            sd_bus_call(bus->raw(), m, 0, nullptr, nullptr);
             sd_bus_message_unref(m);
         }
     }
@@ -371,8 +388,8 @@ int LogindBackend::switch_vt(int vt_number) {
     int r = sd_bus_message_new_method_call(
         bus_->raw(), &m,
         "org.freedesktop.login1",
-        session_path_.c_str(),
-        "org.freedesktop.login1.Session",
+        "/org/freedesktop/login1/seat/self",
+        "org.freedesktop.login1.Seat",
         "SwitchTo");
     if (r < 0) return -1;
     sd_bus_message_append(m, "u", static_cast<uint32_t>(vt_number));
@@ -404,21 +421,28 @@ int LogindBackend::dispatch(int timeout_ms) {
 }
 
 void LogindBackend::acknowledge_device_pause(int device_id) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = devices_by_id_.find(device_id);
-    if (it == devices_by_id_.end() || !bus_) return;
+    DeviceKey key{};
+    brodbus::Bus* bus = nullptr;
+    std::string session_path;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = devices_by_id_.find(device_id);
+        if (it == devices_by_id_.end() || !bus_) return;
+        key = it->second.key;
+        bus = bus_.get();
+        session_path = session_path_;
+    }
 
-    DeviceKey key = it->second.key;
     sd_bus_message* m = nullptr;
     int r = sd_bus_message_new_method_call(
-        bus_->raw(), &m,
+        bus->raw(), &m,
         "org.freedesktop.login1",
-        session_path_.c_str(),
+        session_path.c_str(),
         "org.freedesktop.login1.Session",
         "PauseDeviceComplete");
     if (r >= 0) {
         sd_bus_message_append(m, "uu", key.major, key.minor);
-        sd_bus_call(bus_->raw(), m, 0, nullptr, nullptr);
+        sd_bus_call(bus->raw(), m, 0, nullptr, nullptr);
         sd_bus_message_unref(m);
     }
 }
