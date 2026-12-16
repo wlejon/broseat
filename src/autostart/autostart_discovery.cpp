@@ -46,7 +46,8 @@ std::vector<AutostartEntry> AutostartManager::discover(
 
         for (const auto& item : std::filesystem::directory_iterator(dir, ec)) {
             if (ec) break;
-            if (!item.is_regular_file()) continue;
+            std::error_code file_ec;
+            if (!item.is_regular_file(file_ec) || file_ec) continue;
 
             const auto& path = item.path();
             if (path.extension() != ".desktop") continue;

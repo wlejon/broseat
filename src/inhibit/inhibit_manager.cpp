@@ -20,52 +20,60 @@ public:
         const std::string& why,
         InhibitMode mode,
         std::string* error) override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!bus_) {
-            if (error) *error = "bus not available";
+        if (what.empty() || what.find('\0') != std::string::npos ||
+            who.find('\0') != std::string::npos || why.find('\0') != std::string::npos) {
+            if (error) *error = "invalid inhibitor arguments";
             return nullptr;
         }
-
-        sd_bus_message* m = nullptr;
-        int r = sd_bus_message_new_method_call(
-            bus_->raw(), &m,
-            "org.freedesktop.login1",
-            "/org/freedesktop/login1",
-            "org.freedesktop.login1.Manager",
-            "Inhibit");
-        if (r < 0) {
-            if (error) *error = strerror(-r);
-            return nullptr;
-        }
-
+        int owned_fd = -1;
         std::string mode_str = std::string(inhibit_mode_name(mode));
-        sd_bus_message_append(m, "ssss", what.c_str(), who.c_str(), why.c_str(), mode_str.c_str());
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!bus_) {
+                if (error) *error = "bus not available";
+                return nullptr;
+            }
 
-        sd_bus_error err = SD_BUS_ERROR_NULL;
-        sd_bus_message* reply = nullptr;
-        r = sd_bus_call(bus_->raw(), m, 0, &err, &reply);
-        sd_bus_message_unref(m);
+            sd_bus_message* m = nullptr;
+            int r = sd_bus_message_new_method_call(
+                bus_->raw(), &m,
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                "Inhibit");
+            if (r < 0) {
+                if (error) *error = strerror(-r);
+                return nullptr;
+            }
 
-        if (r < 0) {
-            if (error) *error = err.message ? err.message : strerror(-r);
-            sd_bus_error_free(&err);
-            return nullptr;
-        }
+            sd_bus_message_append(m, "ssss", what.c_str(), who.c_str(), why.c_str(), mode_str.c_str());
 
-        int received_fd = -1;
-        r = sd_bus_message_read(reply, "h", &received_fd);
-        if (r < 0 || received_fd < 0) {
-            if (error) *error = "failed to read inhibitor fd";
+            sd_bus_error err = SD_BUS_ERROR_NULL;
+            sd_bus_message* reply = nullptr;
+            r = sd_bus_call(bus_->raw(), m, 0, &err, &reply);
+            sd_bus_message_unref(m);
+
+            if (r < 0) {
+                if (error) *error = err.message ? err.message : strerror(-r);
+                sd_bus_error_free(&err);
+                return nullptr;
+            }
+
+            int received_fd = -1;
+            r = sd_bus_message_read(reply, "h", &received_fd);
+            if (r < 0 || received_fd < 0) {
+                if (error) *error = "failed to read inhibitor fd";
+                sd_bus_message_unref(reply);
+                return nullptr;
+            }
+
+            owned_fd = fcntl(received_fd, F_DUPFD_CLOEXEC, 0);
             sd_bus_message_unref(reply);
-            return nullptr;
-        }
 
-        int owned_fd = fcntl(received_fd, F_DUPFD_CLOEXEC, 0);
-        sd_bus_message_unref(reply);
-
-        if (owned_fd < 0) {
-            if (error) *error = strerror(errno);
-            return nullptr;
+            if (owned_fd < 0) {
+                if (error) *error = strerror(errno);
+                return nullptr;
+            }
         }
 
         InhibitorInfo info{
@@ -139,10 +147,17 @@ public:
     }
 
     bool is_inhibited(const std::string& what) override {
+        if (what.empty()) return false;
         auto list = list_inhibitors(nullptr);
         for (const auto& inh : list) {
-            if (inh.what.find(what) != std::string::npos) {
-                return true;
+            size_t start = 0;
+            while (start <= inh.what.size()) {
+                size_t colon = inh.what.find(':', start);
+                if (colon == std::string::npos) colon = inh.what.size();
+                if (colon - start == what.size() && inh.what.compare(start, what.size(), what) == 0) {
+                    return true;
+                }
+                start = colon + 1;
             }
         }
         return false;
@@ -153,6 +168,7 @@ public:
     }
 
     void set_event_callback(std::function<void(const Event&)> cb) override {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
         callback_ = std::move(cb);
     }
 
@@ -171,13 +187,19 @@ public:
 private:
     void notify_event(const Event& event) {
         event_queue_.push(event);
-        if (callback_) {
-            callback_(event);
+        std::function<void(const Event&)> cb;
+        {
+            std::lock_guard<std::mutex> lock(callback_mutex_);
+            cb = callback_;
+        }
+        if (cb) {
+            cb(event);
         }
     }
 
     std::unique_ptr<dbus::Bus> bus_;
     EventQueue event_queue_;
+    std::mutex callback_mutex_;
     std::function<void(const Event&)> callback_;
     mutable std::mutex mutex_;
 };

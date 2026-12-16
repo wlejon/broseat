@@ -4,6 +4,7 @@
 #include "broseat/seat.h"
 #include "dbus/bus.h"
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -18,7 +19,7 @@ public:
 
     SeatBackendType backend_type() const noexcept override { return SeatBackendType::Logind; }
     const std::string& seat_name() const noexcept override { return seat_name_; }
-    bool is_active() const noexcept override { return is_active_; }
+    bool is_active() const noexcept override { return is_active_.load(std::memory_order_relaxed); }
 
     std::unique_ptr<SeatDevice> open_device(const std::string& path, std::string* error = nullptr) override;
     bool close_device(int device_id) override;
@@ -29,7 +30,10 @@ public:
     int dispatch(int timeout_ms = 0) override;
 
     EventQueue& event_queue() noexcept override { return event_queue_; }
-    void set_event_callback(std::function<void(const Event&)> cb) override { callback_ = std::move(cb); }
+    void set_event_callback(std::function<void(const Event&)> cb) override {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
+        callback_ = std::move(cb);
+    }
 
     void acknowledge_device_pause(int device_id) override;
 
@@ -62,7 +66,7 @@ private:
     std::unique_ptr<dbus::Bus> bus_;
     std::string session_path_;
     std::string seat_name_;
-    bool is_active_ = false;
+    std::atomic<bool> is_active_{false};
     bool has_control_ = false;
 
     int next_device_id_ = 1;
@@ -71,6 +75,7 @@ private:
 
     std::vector<dbus::Slot> match_slots_;
     EventQueue event_queue_;
+    std::mutex callback_mutex_;
     std::function<void(const Event&)> callback_;
     mutable std::mutex mutex_;
 };

@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 
 #define CHECK(cond)                                                        \
@@ -404,6 +405,26 @@ int main() {
         auto idleTimeZero = evalScript("globalThis.__lastIdleTime === 0");
         CHECK(!idleTimeZero.thrown && ev::toBool(idleTimeZero.value));
         evalScript("bro.seat.setIdleTimeout(0);");
+        // Adversarial non-finite / out-of-range inputs must not trigger UB.
+        broseat::api::tickIdle(std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::infinity(), false);
+        broseat::api::tickIdle(1e20, -1e20, false);
+        auto adv = evalScript(
+            "(function() {\n"
+            "  if (bro.seat.setIdleTimeout(NaN) !== 0) return false;\n"
+            "  if (bro.seat.setIdleTimeout(Infinity) !== 0) return false;\n"
+            "  if (bro.seat.setIdleTimeout(-5) !== 0) return false;\n"
+            "  if (bro.seat.setIdleTimeout(1e30) <= 0) return false;\n"
+            "  bro.seat.setIdleTimeout(0);\n"
+            "  if (bro.seat.switchVt(NaN) !== false) return false;\n"
+            "  if (bro.seat.switchVt(Infinity) !== false) return false;\n"
+            "  if (bro.seat.switchVt(64) !== false) return false;\n"
+            "  if (bro.seat.uninhibit(NaN) !== false) return false;\n"
+            "  if (bro.seat.uninhibit(-1) !== false) return false;\n"
+            "  if (bro.seat.uninhibit(1e30) !== false) return false;\n"
+            "  return true;\n"
+            "})()\n");
+        CHECK(!adv.thrown && ev::toBool(adv.value));
         std::cout << "  idle timer [PASS]" << std::endl;
     }
 

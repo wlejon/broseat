@@ -87,10 +87,15 @@ bool export_environment(
 
     for (const auto& [name, val] : vars) {
         if (name.empty()) continue;
+        if (!valid_env_name(name) || val.find('\0') != std::string::npos) {
+            if (error) *error = "invalid environment variable name or value: " + name;
+            return false;
+        }
         utils::set_env(name, val);
         assignments.push_back(name + "=" + val);
         var_names.push_back(name);
     }
+    if (assignments.empty()) return true;
 
     std::string dbus_err;
     auto user_bus = dbus::Bus::open_user(&dbus_err);
@@ -130,6 +135,10 @@ bool unset_environment(
     if (var_names.empty()) return true;
 
     for (const auto& name : var_names) {
+        if (!valid_env_name(name)) {
+            if (error) *error = "invalid environment variable name: " + name;
+            return false;
+        }
         ::unsetenv(name.c_str());
     }
 

@@ -39,7 +39,8 @@ void installAutostartOnto(Value seatVal) {
             if (!e.comment.empty()) b.set("comment", e.comment);
             if (!e.icon.empty()) b.set("icon", e.icon);
 
-            ev::setElement(arr.get(), i, b.build());
+            ev::Persistent item(b.build());
+            arr.set(ev::setElement(arr.get(), i, item.get()));
         }
 
         return arr.get();
@@ -89,7 +90,8 @@ void installAutostartOnto(Value seatVal) {
             if (!results[i].error.empty()) b.set("error", results[i].error);
             if (!results[i].unit_name.empty()) b.set("unitName", results[i].unit_name);
 
-            ev::setElement(arr.get(), i, b.build());
+            ev::Persistent item(b.build());
+            arr.set(ev::setElement(arr.get(), i, item.get()));
         }
 
         ev::resolvePromise(promiseP.get(), arr.get());

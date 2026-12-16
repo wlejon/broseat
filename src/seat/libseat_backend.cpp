@@ -41,7 +41,7 @@ std::unique_ptr<LibseatBackend> LibseatBackend::open(const SeatConfig& /*config*
 void LibseatBackend::on_enable_seat(struct libseat* /*seat*/, void* userdata) {
     auto* self = static_cast<LibseatBackend*>(userdata);
     if (self) {
-        self->is_active_ = true;
+        self->is_active_.store(true, std::memory_order_relaxed);
         self->notify_event(SeatActiveChanged{true});
     }
 }
@@ -49,7 +49,7 @@ void LibseatBackend::on_enable_seat(struct libseat* /*seat*/, void* userdata) {
 void LibseatBackend::on_disable_seat(struct libseat* seat, void* userdata) {
     auto* self = static_cast<LibseatBackend*>(userdata);
     if (self) {
-        self->is_active_ = false;
+        self->is_active_.store(false, std::memory_order_relaxed);
         // Acknowledge to libseat before invoking user callback (which may destroy this backend).
         libseat_disable_seat(seat);
         self->notify_event(SeatActiveChanged{false});
@@ -57,6 +57,10 @@ void LibseatBackend::on_disable_seat(struct libseat* seat, void* userdata) {
 }
 
 std::unique_ptr<SeatDevice> LibseatBackend::open_device(const std::string& path, std::string* error) {
+    if (path.empty() || path.find('\0') != std::string::npos) {
+        if (error) *error = "invalid device path";
+        return nullptr;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     if (!seat_) {
         if (error) *error = "libseat is not initialized";
@@ -85,7 +89,7 @@ int LibseatBackend::switch_vt(int vt_number) {
     int r = -1;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!seat_ || vt_number <= 0) return -1;
+        if (!seat_ || vt_number <= 0 || vt_number > 63) return -1;
         r = libseat_switch_session(seat_, vt_number);
     }
     if (r == 0) {
@@ -109,8 +113,13 @@ void LibseatBackend::acknowledge_device_pause(int /*device_id*/) {
 
 void LibseatBackend::notify_event(const Event& event) {
     event_queue_.push(event);
-    if (callback_) {
-        callback_(event);
+    std::function<void(const Event&)> cb;
+    {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
+        cb = callback_;
+    }
+    if (cb) {
+        cb(event);
     }
 }
 

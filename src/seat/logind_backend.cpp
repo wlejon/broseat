@@ -32,41 +32,17 @@ std::unique_ptr<LogindBackend> LogindBackend::open(const SeatConfig& config, std
     std::string session_path;
     if (!config.session_id.empty()) {
         sd_bus_message* m = nullptr;
-        sd_bus_message_new_method_call(
+        int r = sd_bus_message_new_method_call(
             bus->raw(), &m,
             "org.freedesktop.login1",
             "/org/freedesktop/login1",
             "org.freedesktop.login1.Manager",
             "GetSession");
-        sd_bus_message_append(m, "s", config.session_id.c_str());
-        sd_bus_error err = SD_BUS_ERROR_NULL;
-        sd_bus_message* reply = nullptr;
-        int r = sd_bus_call(bus->raw(), m, 0, &err, &reply);
-        sd_bus_message_unref(m);
-        if (r >= 0 && reply) {
-            const char* path = nullptr;
-            if (sd_bus_message_read(reply, "o", &path) >= 0 && path) {
-                session_path = path;
-            }
-            sd_bus_message_unref(reply);
-        }
-        sd_bus_error_free(&err);
-    }
-
-    if (session_path.empty()) {
-        std::string xdg_session = utils::get_env("XDG_SESSION_ID");
-        if (!xdg_session.empty()) {
-            sd_bus_message* m = nullptr;
-            sd_bus_message_new_method_call(
-                bus->raw(), &m,
-                "org.freedesktop.login1",
-                "/org/freedesktop/login1",
-                "org.freedesktop.login1.Manager",
-                "GetSession");
-            sd_bus_message_append(m, "s", xdg_session.c_str());
+        if (r >= 0 && m) {
+            sd_bus_message_append(m, "s", config.session_id.c_str());
             sd_bus_error err = SD_BUS_ERROR_NULL;
             sd_bus_message* reply = nullptr;
-            int r = sd_bus_call(bus->raw(), m, 0, &err, &reply);
+            r = sd_bus_call(bus->raw(), m, 0, &err, &reply);
             sd_bus_message_unref(m);
             if (r >= 0 && reply) {
                 const char* path = nullptr;
@@ -80,26 +56,56 @@ std::unique_ptr<LogindBackend> LogindBackend::open(const SeatConfig& config, std
     }
 
     if (session_path.empty()) {
+        std::string xdg_session = utils::get_env("XDG_SESSION_ID");
+        if (!xdg_session.empty()) {
+            sd_bus_message* m = nullptr;
+            int r = sd_bus_message_new_method_call(
+                bus->raw(), &m,
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                "GetSession");
+            if (r >= 0 && m) {
+                sd_bus_message_append(m, "s", xdg_session.c_str());
+                sd_bus_error err = SD_BUS_ERROR_NULL;
+                sd_bus_message* reply = nullptr;
+                r = sd_bus_call(bus->raw(), m, 0, &err, &reply);
+                sd_bus_message_unref(m);
+                if (r >= 0 && reply) {
+                    const char* path = nullptr;
+                    if (sd_bus_message_read(reply, "o", &path) >= 0 && path) {
+                        session_path = path;
+                    }
+                    sd_bus_message_unref(reply);
+                }
+                sd_bus_error_free(&err);
+            }
+        }
+    }
+
+    if (session_path.empty()) {
         sd_bus_message* m = nullptr;
-        sd_bus_message_new_method_call(
+        int r = sd_bus_message_new_method_call(
             bus->raw(), &m,
             "org.freedesktop.login1",
             "/org/freedesktop/login1",
             "org.freedesktop.login1.Manager",
             "GetSessionByPID");
-        sd_bus_message_append(m, "u", 0);
-        sd_bus_error err = SD_BUS_ERROR_NULL;
-        sd_bus_message* reply = nullptr;
-        int r = sd_bus_call(bus->raw(), m, 0, &err, &reply);
-        sd_bus_message_unref(m);
-        if (r >= 0 && reply) {
-            const char* path = nullptr;
-            if (sd_bus_message_read(reply, "o", &path) >= 0 && path) {
-                session_path = path;
+        if (r >= 0 && m) {
+            sd_bus_message_append(m, "u", 0);
+            sd_bus_error err = SD_BUS_ERROR_NULL;
+            sd_bus_message* reply = nullptr;
+            r = sd_bus_call(bus->raw(), m, 0, &err, &reply);
+            sd_bus_message_unref(m);
+            if (r >= 0 && reply) {
+                const char* path = nullptr;
+                if (sd_bus_message_read(reply, "o", &path) >= 0 && path) {
+                    session_path = path;
+                }
+                sd_bus_message_unref(reply);
             }
-            sd_bus_message_unref(reply);
+            sd_bus_error_free(&err);
         }
-        sd_bus_error_free(&err);
     }
 
     if (session_path.empty()) {
@@ -140,12 +146,15 @@ std::unique_ptr<LogindBackend> LogindBackend::open(const SeatConfig& config, std
         return nullptr;
     }
 
-    backend->bus_->get_property_bool(
-        "org.freedesktop.login1",
-        backend->session_path_,
-        "org.freedesktop.login1.Session",
-        "Active",
-        &backend->is_active_);
+    bool active = false;
+    if (backend->bus_->get_property_bool(
+            "org.freedesktop.login1",
+            backend->session_path_,
+            "org.freedesktop.login1.Session",
+            "Active",
+            &active)) {
+        backend->is_active_.store(active, std::memory_order_relaxed);
+    }
 
     backend->setup_matches();
     return backend;
@@ -230,8 +239,8 @@ void LogindBackend::setup_matches() {
         bool active = false;
         if (bus_->get_property_bool("org.freedesktop.login1", session_path_,
                                     "org.freedesktop.login1.Session", "Active", &active)) {
-            if (active != is_active_) {
-                is_active_ = active;
+            if (active != is_active_.load(std::memory_order_relaxed)) {
+                is_active_.store(active, std::memory_order_relaxed);
                 notify_event(SeatActiveChanged{active});
             }
         }
@@ -271,6 +280,10 @@ void LogindBackend::on_resume_device(uint32_t major, uint32_t minor, int fd) {
 }
 
 std::unique_ptr<SeatDevice> LogindBackend::open_device(const std::string& path, std::string* error) {
+    if (path.empty() || path.find('\0') != std::string::npos) {
+        if (error) *error = "invalid device path";
+        return nullptr;
+    }
     brodbus::Bus* bus = nullptr;
     std::string session_path;
     {
@@ -322,8 +335,8 @@ std::unique_ptr<SeatDevice> LogindBackend::open_device(const std::string& path, 
     int received_fd = -1;
     int inactive = 0;
     r = sd_bus_message_read(reply, "hb", &received_fd, &inactive);
-    if (r < 0) {
-        if (error) *error = strerror(-r);
+    if (r < 0 || received_fd < 0) {
+        if (error) *error = r < 0 ? strerror(-r) : "invalid device fd";
         sd_bus_message_unref(reply);
         return nullptr;
     }
@@ -360,30 +373,46 @@ bool LogindBackend::close_device(int device_id) {
 
         key = it->second.key;
         devices_by_id_.erase(it);
-        id_by_key_.erase(key);
+        auto kit = id_by_key_.find(key);
+        if (kit != id_by_key_.end() && kit->second == device_id) {
+            id_by_key_.erase(kit);
+            for (const auto& [other_id, rec] : devices_by_id_) {
+                if (rec.key.major == key.major && rec.key.minor == key.minor) {
+                    id_by_key_[key] = other_id;
+                    break;
+                }
+            }
+        }
         bus = bus_.get();
         session_path = session_path_;
     }
 
     if (bus) {
-        sd_bus_message* m = nullptr;
-        int r = sd_bus_message_new_method_call(
-            bus->raw(), &m,
-            "org.freedesktop.login1",
-            session_path.c_str(),
-            "org.freedesktop.login1.Session",
-            "ReleaseDevice");
-        if (r >= 0) {
-            sd_bus_message_append(m, "uu", key.major, key.minor);
-            sd_bus_call(bus->raw(), m, 0, nullptr, nullptr);
-            sd_bus_message_unref(m);
+        bool still_open = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            still_open = id_by_key_.find(key) != id_by_key_.end();
+        }
+        if (!still_open) {
+            sd_bus_message* m = nullptr;
+            int r = sd_bus_message_new_method_call(
+                bus->raw(), &m,
+                "org.freedesktop.login1",
+                session_path.c_str(),
+                "org.freedesktop.login1.Session",
+                "ReleaseDevice");
+            if (r >= 0) {
+                sd_bus_message_append(m, "uu", key.major, key.minor);
+                sd_bus_call(bus->raw(), m, 0, nullptr, nullptr);
+                sd_bus_message_unref(m);
+            }
         }
     }
     return true;
 }
 
 int LogindBackend::switch_vt(int vt_number) {
-    if (!bus_ || vt_number <= 0) return -1;
+    if (!bus_ || vt_number <= 0 || vt_number > 63) return -1;
     sd_bus_message* m = nullptr;
     int r = sd_bus_message_new_method_call(
         bus_->raw(), &m,
@@ -449,8 +478,13 @@ void LogindBackend::acknowledge_device_pause(int device_id) {
 
 void LogindBackend::notify_event(const Event& event) {
     event_queue_.push(event);
-    if (callback_) {
-        callback_(event);
+    std::function<void(const Event&)> cb;
+    {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
+        cb = callback_;
+    }
+    if (cb) {
+        cb(event);
     }
 }
 

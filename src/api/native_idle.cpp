@@ -31,6 +31,10 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 Clock::time_point at(double ms) {
+    constexpr double kMaxClockMs = 1e12;
+    if (!std::isfinite(ms)) ms = 0.0;
+    else if (ms > kMaxClockMs) ms = kMaxClockMs;
+    else if (ms < -kMaxClockMs) ms = -kMaxClockMs;
     return Clock::time_point(std::chrono::duration_cast<Clock::duration>(
         std::chrono::duration<double, std::milli>(ms)));
 }

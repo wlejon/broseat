@@ -3,7 +3,7 @@
 namespace broseat {
 
 IdleAggregator::IdleAggregator(std::chrono::milliseconds idle_timeout)
-    : idle_timeout_(idle_timeout),
+    : idle_timeout_(idle_timeout.count() < 0 ? std::chrono::milliseconds(0) : idle_timeout),
       last_activity_(std::chrono::steady_clock::now()) {}
 
 void IdleAggregator::report_activity(std::chrono::steady_clock::time_point now) {
@@ -12,14 +12,15 @@ void IdleAggregator::report_activity(std::chrono::steady_clock::time_point now) 
         is_idle_ = false;
         Event ev = IdleStateChanged{ .idle = false, .idle_time = std::chrono::milliseconds(0) };
         event_queue_.push(ev);
-        if (callback_) {
-            callback_(ev);
+        auto cb = callback_;
+        if (cb) {
+            cb(ev);
         }
     }
 }
 
 void IdleAggregator::set_idle_timeout(std::chrono::milliseconds timeout) {
-    idle_timeout_ = timeout;
+    idle_timeout_ = timeout.count() < 0 ? std::chrono::milliseconds(0) : timeout;
 }
 
 std::chrono::milliseconds IdleAggregator::current_idle_time(
@@ -41,8 +42,9 @@ void IdleAggregator::set_inhibited(bool inhibited) {
             .idle_time = std::chrono::milliseconds(0)
         };
         event_queue_.push(ev);
-        if (callback_) {
-            callback_(ev);
+        auto cb = callback_;
+        if (cb) {
+            cb(ev);
         }
     }
 }
@@ -60,8 +62,9 @@ bool IdleAggregator::check_idle(std::chrono::steady_clock::time_point now) {
             .idle_time = elapsed
         };
         event_queue_.push(ev);
-        if (callback_) {
-            callback_(ev);
+        auto cb = callback_;
+        if (cb) {
+            cb(ev);
         }
         return true;
     }

@@ -57,10 +57,11 @@ bool starts_with(std::string_view str, std::string_view prefix) {
 namespace {
 
 bool is_executable(const std::filesystem::path& p) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(p, ec) || ec) return false;
 #if defined(_WIN32)
     // Windows has no execute bit: an existing regular file is as close as it gets.
-    std::error_code ec;
-    return std::filesystem::is_regular_file(p, ec);
+    return true;
 #else
     return access(p.c_str(), X_OK) == 0;
 #endif

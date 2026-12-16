@@ -19,6 +19,7 @@ broseat_test(test_types)
 broseat_test(test_event_queue)
 broseat_test(test_autostart)
 broseat_test(test_idle)
+broseat_test(test_hardening)
 
 if(BROSEAT_LINUX)
     # Against the machine's own logind, systemd user manager and seat.

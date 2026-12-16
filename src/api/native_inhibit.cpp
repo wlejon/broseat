@@ -181,7 +181,8 @@ void installInhibitOnto(Value seatVal) {
                 b.set("mode", "block");
                 b.set("uid", selfUid());
                 b.set("pid", selfPid());
-                ev::setElement(arr.get(), idx++, b.build());
+                ev::Persistent item(b.build());
+                arr.set(ev::setElement(arr.get(), idx++, item.get()));
             }
             return arr.get();
         }
@@ -210,7 +211,8 @@ void installInhibitOnto(Value seatVal) {
             b.set("uid", static_cast<double>(item.uid));
             b.set("pid", static_cast<double>(item.pid));
 
-            ev::setElement(arr.get(), i, b.build());
+            ev::Persistent itemObj(b.build());
+            arr.set(ev::setElement(arr.get(), i, itemObj.get()));
         }
 
         return arr.get();

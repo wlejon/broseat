@@ -114,14 +114,25 @@ LaunchResult launch_fork_exec(const AutostartEntry& entry, const std::vector<std
 
     close(pid_pipe[1]);
     pid_t grandchild_pid = 0;
-    [[maybe_unused]] ssize_t rd = read(pid_pipe[0], &grandchild_pid, sizeof(grandchild_pid));
+    size_t got = 0;
+    char* dst = reinterpret_cast<char*>(&grandchild_pid);
+    while (got < sizeof(grandchild_pid)) {
+        ssize_t rd = read(pid_pipe[0], dst + got, sizeof(grandchild_pid) - got);
+        if (rd > 0) {
+            got += static_cast<size_t>(rd);
+        } else if (rd < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
     close(pid_pipe[0]);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
 
     LaunchResult res;
-    res.success = (grandchild_pid > 0);
-    res.pid = grandchild_pid > 0 ? static_cast<uint32_t>(grandchild_pid) : 0;
+    res.success = (got == sizeof(grandchild_pid) && grandchild_pid > 0);
+    res.pid = res.success ? static_cast<uint32_t>(grandchild_pid) : 0;
     res.unit_name = "";
     res.error = res.success ? "" : "Failed to double-fork autostart child";
     return res;
@@ -132,7 +143,9 @@ LaunchResult launch_systemd_run(const AutostartEntry& entry, const std::vector<s
         return make_error_result("Empty argument list");
     }
 
-    std::string unit_name = "app-broseat-autostart-" + utils::sanitize_unit_name(entry.id) + ".scope";
+    std::string sanitized = utils::sanitize_unit_name(entry.id);
+    if (sanitized.size() > 128) sanitized.resize(128);
+    std::string unit_name = "app-broseat-autostart-" + sanitized + ".scope";
 
     std::vector<std::string> run_argv;
     run_argv.push_back("systemd-run");
@@ -165,7 +178,9 @@ LaunchResult launch_systemd_transient(const AutostartEntry& entry, const std::ve
         return make_error_result("User bus not available: " + dbus_err);
     }
 
-    std::string unit_name = "app-broseat-autostart-" + utils::sanitize_unit_name(entry.id) + "@autostart.service";
+    std::string sanitized = utils::sanitize_unit_name(entry.id);
+    if (sanitized.size() > 128) sanitized.resize(128);
+    std::string unit_name = "app-broseat-autostart-" + sanitized + "@autostart.service";
 
     sd_bus_message* m = nullptr;
     int r = sd_bus_message_new_method_call(
