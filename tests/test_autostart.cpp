@@ -14,6 +14,7 @@
 
 #if defined(__linux__)
 #include "run.h"
+#include <cerrno>
 #include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -147,29 +148,32 @@ bool wait_for_file(const fs::path& p) {
 }
 
 void test_launch_fork_exec(const fs::path& dir) {
+    // The launch double-forks, so the app is never this process's child (it
+    // cannot become a zombie here): the pid reported is the process that ran,
+    // and the working directory is honoured. Each file is written whole by a
+    // rename, so seeing it means its contents are there.
     AutostartEntry e;
     e.id = "broseat-test-fork";
-    e.exec = "sh -c \"exit 3\"";
+    e.working_dir = dir.string();
+    e.exec = "sh -c \"echo $$ > pid.tmp && mv pid.tmp pid.txt && pwd > pwd.tmp && mv pwd.tmp pwd.txt\"";
     auto r = AutostartManager::launch(e, LaunchMode::ForkExec);
     REQUIRE(r.success);
     REQUIRE(r.pid > 0);
     int status = 0;
-    REQUIRE(waitpid(static_cast<pid_t>(r.pid), &status, 0) == static_cast<pid_t>(r.pid));
-    CHECK(WIFEXITED(status));
-    CHECK_EQ(WEXITSTATUS(status), 3);
+    CHECK(waitpid(static_cast<pid_t>(r.pid), &status, WNOHANG) == -1 && errno == ECHILD);
 
-    // Working directory is honoured.
-    AutostartEntry wd;
-    wd.id = "broseat-test-wd";
-    wd.working_dir = dir.string();
-    wd.exec = "sh -c \"pwd > pwd.txt\"";
-    auto r2 = AutostartManager::launch(wd, LaunchMode::ForkExec);
-    REQUIRE(r2.success);
-    waitpid(static_cast<pid_t>(r2.pid), &status, 0);
-    std::ifstream in(dir / "pwd.txt");
+    REQUIRE(wait_for_file(dir / "pwd.txt"));
     std::string line;
-    std::getline(in, line);
-    CHECK_EQ(fs::canonical(line), fs::canonical(dir));
+    {
+        std::ifstream in(dir / "pid.txt");
+        std::getline(in, line);
+        CHECK_EQ(bstest::trimmed(line), std::to_string(r.pid));
+    }
+    {
+        std::ifstream in(dir / "pwd.txt");
+        std::getline(in, line);
+        CHECK_EQ(fs::canonical(line), fs::canonical(dir));
+    }
 }
 
 void test_launch_systemd(const fs::path& dir) {
