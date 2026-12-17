@@ -1,4 +1,5 @@
 #include "broseat/session.h"
+#include "common/close_fds.h"
 #include "common/utils.h"
 #include "dbus/bus.h"
 
@@ -42,6 +43,7 @@ bool fallback_import_environment(const std::vector<std::string>& var_names, std:
     for (auto& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
 
+    const int fd_limit = detail::inherited_fd_limit();
     pid_t pid = ::fork();
     if (pid < 0) {
         if (error) *error = "fork failed for systemctl import-environment";
@@ -55,6 +57,8 @@ bool fallback_import_environment(const std::vector<std::string>& var_names, std:
             ::dup2(devnull, STDERR_FILENO);
             if (devnull > 2) ::close(devnull);
         }
+        // Nothing of the session's (seat, DRM, D-Bus) reaches systemctl.
+        detail::close_inherited_fds(fd_limit);
         ::execvp(argv[0], argv.data());
         ::_exit(127);
     }

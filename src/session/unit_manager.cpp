@@ -1,5 +1,6 @@
 #include "broseat/session.h"
 #include "dbus/bus.h"
+#include "common/close_fds.h"
 
 #include <cerrno>
 #include <cstdlib>
@@ -29,6 +30,7 @@ int run_systemctl_quiet(std::vector<std::string> args) {
     for (auto& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
 
+    const int fd_limit = detail::inherited_fd_limit();
     pid_t pid = ::fork();
     if (pid < 0) return -1;
     if (pid == 0) {
@@ -39,6 +41,8 @@ int run_systemctl_quiet(std::vector<std::string> args) {
             ::dup2(devnull, STDERR_FILENO);
             if (devnull > 2) ::close(devnull);
         }
+        // Nothing of the session's (seat, DRM, D-Bus) reaches systemctl.
+        detail::close_inherited_fds(fd_limit);
         ::execvp(argv[0], argv.data());
         ::_exit(127);
     }

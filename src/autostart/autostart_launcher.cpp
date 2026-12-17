@@ -1,4 +1,5 @@
 #include "autostart/autostart_launcher.h"
+#include "common/close_fds.h"
 #include "common/utils.h"
 #include "dbus/bus.h"
 
@@ -41,8 +42,7 @@ LaunchResult launch_fork_exec(const AutostartEntry& entry, const std::vector<std
     }
     c_argv.push_back(nullptr);
     const char* work_dir = entry.working_dir.empty() ? nullptr : entry.working_dir.c_str();
-    const long max_fd = sysconf(_SC_OPEN_MAX);
-    const int fd_limit = (max_fd > 3 && max_fd <= 65536) ? static_cast<int>(max_fd) : 65536;
+    const int fd_limit = detail::inherited_fd_limit();
 
     // Pipe to pass grandchild PID back to parent while double-fork prevents zombies.
     int pid_pipe[2] = {-1, -1};
@@ -94,14 +94,7 @@ LaunchResult launch_fork_exec(const AutostartEntry& entry, const std::vector<std
         }
 
         // Close inherited descriptors >= 3 so seat/DRM/D-Bus FDs never leak into autostarted apps.
-#ifdef SYS_close_range
-        if (syscall(SYS_close_range, 3u, ~0u, 0u) != 0)
-#endif
-        {
-            for (int fd = 3; fd < fd_limit; ++fd) {
-                close(fd);
-            }
-        }
+        detail::close_inherited_fds(fd_limit);
 
         // Change working directory if specified
         if (work_dir) {
